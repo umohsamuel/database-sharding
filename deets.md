@@ -81,192 +81,336 @@ we can use run:
 docker run --name citus_standalone -p 5432:5432 -e POSTGRES_PASSWORD=<postgres_password> citusdata/citus
 ```
 
-so we will use a docker compose
-
-paste docker comepose later here
-
-Citus has a built-in initialization script in its official Docker image. When launched via Docker Compose with these specific labels `com.citusdata.role`, the coordinator automatically detects and registers worker1 and worker2 for you.
-
-run with
+for a multi node citus instance, which is what we will focus more on in this guide, we will use the following docker compose configuration
 
 ```
-docker-compose -p citus up
+services:
+  master:
+    container_name: "${PROJECT_NAME:-citus}_master"
+    image: "citusdata/citus:14.1.0"
+    ports: ["${COORDINATOR_EXTERNAL_PORT:-5433}:5432"]
+    labels: ["com.citusdata.role=Master"]
+    environment: &AUTH
+      POSTGRES_USER: "${POSTGRES_USER:-postgres}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      PGUSER: "${POSTGRES_USER:-postgres}"
+      PGPASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_HOST_AUTH_METHOD: "${POSTGRES_HOST_AUTH_METHOD:-trust}"
+  worker:
+    image: "citusdata/citus:14.1.0"
+    labels: ["com.citusdata.role=Worker"]
+    environment: *AUTH
+
 ```
 
-Scale up dynamically If you want to spin up a third or fourth worker machine on the fly, you don't even need to edit the file. Just run:
+Citus has a built-in initialization script in its official Docker image. When launched via Docker Compose with these specific labels `com.citusdata.role`, the coordinator automatically detects and registers worker1 and .. for you.
+
+we can build and run it with
 
 ```
-docker-compose -p citus up --scale worker=5
+docker compose up
 ```
 
-and checkn with
+We can scale up dynamically, so if we want to spin up a third or fourth worker machine on the fly, you don't even need to edit the file. Just run:
+
+```
+docker compose up -d --scale worker=3
+```
+
+where 3 is the number of total number of workers you want to have
+
+after adding new worker nodes, we always have to register them so citus registers them and knows that they are ready to hold data
+
+in order to do this, we have to first connect to our master node (coordinator)
+so lets run pg interactive termincal on our coordinator container
+
+```
+docker compose exec master psql -U postgres
+
+```
+
+great, now we can register our workers
+
+```
+SELECT citus_add_node('db-sharding-worker-1', 5432);
+SELECT citus_add_node('db-sharding-worker-2', 5432);
+SELECT citus_add_node('db-sharding-worker-3', 5432);
+
+```
+
+so say we added 5, we will register 5
+
+note that the `db-sharding` prefix i added was neccessary cause docker will usubally prefix your containner with the folder-name.
+
+so in order to showcase the functionally of this like db sharding setup, lets try to work with some sort of real world scenario
+
+so say we have an ecommerce multitenant applicationn with multiple independent tenants but they share the same database infrastructure, that we want to distribute our database for
+
+so to scale this we have to use some sort of hash based distribution, hopefully with the right shard key. so say there is some shared tenant_id or company_id in this our supposed multitenant application, we can use that as our shard key
+
+By using company_id as the shard key across all operational tables, Citus guarantees that all data belonging to a specific company (its users, its products, and its orders) is physically co-located on the exact same worker node.
+
+so now that we are in our master node, and we have registered our workers
+
+we can create our core tables right in our master node, which will then handle shardinng for us
+
+please note this is an extra simplified example to give a working demo but maintain understanding of this guide
+
+```
+
+
+-- 1. Create Tenant Table
+CREATE TABLE companies (
+    company_id INT PRIMARY KEY,
+    company_name TEXT NOT NULL
+);
+
+-- Create the Orders Table (Scoped to the tenant via company_id)
+CREATE TABLE orders (
+    company_id INT NOT NULL,
+    order_id INT NOT NULL,
+    user_id INT NOT NULL,
+    status_id INT NOT NULL, -- References our global status table
+    order_amount NUMERIC(10,2) NOT NULL,
+    PRIMARY KEY (company_id, order_id)
+);
+
+-- 2. Create Global Order Reference Table
+CREATE TABLE order_statuses (
+    status_id INT PRIMARY KEY,
+    status_name TEXT NOT NULL
+);
+
+-- 3. Create Tenant-Scoped Users Table
+CREATE TABLE users (
+    company_id INT NOT NULL,
+    user_id INT NOT NULL,
+    username TEXT NOT NULL,
+    PRIMARY KEY (company_id, user_id)
+);
+
+-- 4. Create Tenant-Scoped Products Table
+CREATE TABLE products (
+    company_id INT NOT NULL,
+    product_id INT NOT NULL,
+    product_name TEXT NOT NULL,
+    price NUMERIC(10,2) NOT NULL,
+    PRIMARY KEY (company_id, product_id)
+);
+
+```
+
+Tell Citus How to Shard and Replicate
+
+now that we have created our core tables, we have to tell citus how to shard and replicate across our worker nodes
+
+we will distribute our tenant-data tables using company_id as the hash key, and also set order_statuses as a reference copy on every node.
+
+why do we create a reference table?
+
+How Citus Optimizes JOINs via Reference Tables
+
+A Reference Table bypasses this completely. It is designed for relatively small, slowly-changing dimension data (like user roles, subscription tiers, country codes, or store categories). When you mark a table as a reference table, Citus physically replicates a full copy of that entire table to every single worker node.
+
+- i should explain more and also expl;ain why we create_distributed_table
+
+```
+-- Replicate order_statuses to ALL nodes
+SELECT create_reference_table('order_statuses');
+
+-- Shard data based on the Hash of company_id
+SELECT create_distributed_table('companies', 'company_id');
+SELECT create_distributed_table('users', 'company_id');
+SELECT create_distributed_table('products', 'company_id');
+SELECT create_distributed_table('orders', 'company_id');
+```
+
+Multi-Tenant Seed Data
+
+so now we will populate our cluster with some dummy companies along with some global order status entries and orders ad tenant users
+
+```
+-- Global Lookups
+INSERT INTO order_statuses VALUES (1, 'Pending'), (2, 'Shipped'), (3, 'Delivered');
+
+-- Company Tenants
+INSERT INTO companies VALUES (1, 'EbaMart'), (2, 'FufuHub'), (3, 'GymGear');
+
+-- Multi-Tenant Users scattered across companies
+INSERT INTO users (company_id, user_id, username) VALUES
+(1, 101, 'Alice'),   -- EbaMart Customer
+(2, 201, 'Bob'),     -- FufuHub Customer
+(1, 102, 'Charlie'), -- EbaMart Customer
+(3, 301, 'David'),   -- GymGear Customer
+(2, 202, 'Eve');     -- FufuHub Customer
+
+INSERT INTO orders (company_id, order_id, user_id, status_id, order_amount) VALUES
+(1, 5001, 101, 1, 150.00),  -- EbaMart order: Pending
+(1, 5002, 102, 3, 45.00),   -- TechMart order: Delivered
+(2, 6001, 201, 2, 99.00),   -- FufuHub order: Shipped
+(2, 6002, 202, 1, 250.00);  -- FufuHub order: Pending
+
+
+```
+
+we can now verify the layout and node placement to see where they are added to and display it by running
+
+```
+SELECT
+    u.company_id,
+    u.user_id,
+    u.username,
+    s.shardid,
+    s.nodename
+FROM users u
+JOIN citus_shards s
+  ON s.shardid = get_shard_id_for_distribution_column('users', u.company_id)
+ORDER BY u.company_id;
+```
+
+and also
+
+```
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT o.order_id, o.order_amount, s.status_name
+FROM orders o
+JOIN order_statuses s ON o.status_id = s.status_id
+WHERE o.company_id = 1;
+```
+
+and check the active worker nodes with
 
 ```
 SELECT master_get_active_worker_nodes();
 ```
 
-docker compose setup https://github.com/citusdata/docker/blob/master/docker-compose.yml
-
-this is in docker for testing. how to do it in a real world scenario with diferent vm instances and we want to distribute across it?
-
-1. Provision the new machine: Spin up a new vm instance and install PostgreSQL along with the Citus open-source extension
-2. Connect to the Coordinator Node
-3. Register the new worker: Run the citus_add_node() function inside the coordinator. This tells the coordinator that a new machine is available to hold data:
-
-```
-SELECT * FROM citus_add_node('worker-node-internal-ip', 5432);
-```
-
-4. Rebalance your existing shards: When you add a new machine, your data doesn't move automatically right away (to prevent accidental network spikes). To distribute your existing data onto the brand-new worker machine, run the citus_rebalance_start() function:
+so from here, anytime we dynammically scale or add a new worker node to our master, we have to run
 
 ```
 SELECT * FROM citus_rebalance_start();
 ```
 
-Citus will move the shards from the coordinator (or older workers) to the new worker machine in the background with zero application downtime.
+cause when we add new nodes, they dont automatically get distributed the data from the other works by the master, we have to actually balannce the load and move a subset of our tenants data over to the brand new worker servers dynamically without taking the database offline, so we must run the Citus Shard Rebalancer provided above
 
-we will use a hash kini,
+this is in docker for testing and development. in production the case is a little differnt with diferent vm instances and we want to distribute across it
 
-```
-USER@bigSam MINGW64 ~/Documents/Github/db-sharding (master)
-$ docker compose exec master psql -U postgres -c "SELECT citus_add_node('db-sharding-worker-1', 5432);"
-docker compose exec master psql -U postgres -c "SELECT citus_add_node('db-sharding-worker-2', 5432);"
-docker compose exec master psql -U postgres -c "SELECT citus_add_node('db-sharding-worker-3', 5432);"
- citus_add_node
-----------------
-              4
-(1 row)
+we must first channge how network addressiogn and orchestration work
 
- citus_add_node
-----------------
-              5
-(1 row)
+In a local setup, Docker Compose handles networking automatically because everything shares a single machine loop. On production VMs, each container must be bound to the public or private IP address of its physical host machine, and you must enforce strict firewall security.
 
- citus_add_node
-----------------
-              6
-(1 row)
+1. Spin up your vms
 
+so whatever cloud providers your using spin up your vms so in a case say we did spin up 4 vms
 
-USER@bigSam MINGW64 ~/Documents/Github/db-sharding (master)
-$ docker compose exec master psql -U postgres -c "SELECT * FROM citus_get_active_worker_nodes();"
-      node_name       | node_port
-----------------------+-----------
- db-sharding-worker-3 |      5432
- db-sharding-worker-1 |      5432
- db-sharding-worker-2 |      5432
-(3 rows)
+we will have :
 
+VM 1 (Coordinator Node): Private IP 10.0.0.10
+VM 2 (Worker Node 1): Private IP 10.0.0.11
+VM 3 (Worker Node 2): Private IP 10.0.0.12
+VM 4 (Worker Node 3): Private IP 10.0.0.13
 
-USER@bigSam MINGW64 ~/Documents/Github/db-sharding (master)
-$ docker compose exec master psql -U postgres
-psql (18.4 (Debian 18.4-1.pgdg13+1))
-Type "help" for help.
+i used random ips, but you should have your real vms private ips
 
-postgres=# -- 1. Create a regular table
-CREATE TABLE users (
-    user_id INT PRIMARY KEY,
-    username TEXT NOT NULL,
-    signup_date DATE NOT NULL
-);
+next you will install docker and docker compose any other thing you usually install
 
--- 2. Tell Citus to distribute rows across workers based on hash of user_id
-SELECT create_distributed_table('users', 'user_id');
-CREATE TABLE
- create_distributed_table
---------------------------
+You will no longer use a single master compose file. Instead, you deploy an isolated, optimized compose layout on each corresponding VM instance.
 
-(1 row)
-
-postgres=# INSERT INTO users VALUES (1, 'Alice', '2026-01-01');
-INSERT INTO users VALUES (2, 'Bob', '2026-02-01');
-INSERT INTO users VALUES (3, 'Charlie', '2026-03-01');
-INSERT INTO users VALUES (4, 'David', '2026-04-01');
-INSERT INTO users VALUES (5, 'Eve', '2026-05-01');
-INSERT 0 1
-INSERT 0 1
-INSERT 0 1
-INSERT 0 1
-INSERT 0 1
-postgres=# SELECT nodename, count(*)
-FROM citus_shards cs
-JOIN citus_placement_info() cpi ON cs.shardid = cpi.shardid
-GROUP BY nodename;
-ERROR:  function citus_placement_info() does not exist
-LINE 3: JOIN citus_placement_info() cpi ON cs.shardid = cpi.shardid
-             ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
-postgres=# SELECT shardid, shard_size, nodename
-FROM citus_shards
-WHERE table_name = 'users'::regclass;
-postgres=# SELECT shardid, shard_size, nodename
-FROM citus_shards
-WHERE table_name = 'users'::regclass;
-postgres=# SELECT nodename, count(*)
-FROM citus_shards
-WHERE table_name = 'users'::regclass
-GROUP BY nodename;
-       nodename       | count
-----------------------+-------
- db-sharding-worker-1 |    11
- db-sharding-worker-2 |    11
- db-sharding-worker-3 |    10
-(3 rows)
-
-postgres=# SELECT
-    u.user_id,
-    u.username,
-    s.shardid,
-    s.nodename
-FROM users u
-JOIN citus_shards s
-  ON s.shardid = get_shard_id_for_distribution_column('users', u.user_id);
-postgres=# SELECT
-    u.user_id,
-    u.username,
-    s.shardid,
-    s.nodename
-FROM users u
-JOIN citus_shards s
-  ON s.shardid = get_shard_id_for_distribution_column('users', u.user_id);
- user_id | username | shardid |       nodename
----------+----------+---------+----------------------
-       1 | Alice    |  102009 | db-sharding-worker-2
-       5 | Eve      |  102014 | db-sharding-worker-1
-       4 | David    |  102016 | db-sharding-worker-3
-       3 | Charlie  |  102023 | db-sharding-worker-1
-       2 | Bob      |  102032 | db-sharding-worker-1
-(5 rows)
-
-postgres=#
-```
+On VM 1: The Coordinator InstanceCreate a docker-compose.yml file specifically tailored to map the Postgres engine port directly out to the host VM network interface:
 
 ```
-postgres=# SELECT
-    u.user_id,
-    u.username,
-    s.shardid,
-    s.nodename
-FROM users u
-JOIN citus_shards s
-  ON s.shardid = get_shard_id_for_distribution_column('users', u.user_id);
- user_id | username | shardid |       nodename
----------+----------+---------+----------------------
-       1 | Alice    |  102009 | db-sharding-worker-2
-       5 | Eve      |  102014 | db-sharding-worker-1
-       4 | David    |  102016 | db-sharding-worker-3
-       3 | Charlie  |  102023 | db-sharding-worker-1
-       2 | Bob      |  102032 | db-sharding-worker-1
-(5 rows)
+services:
+  master:
+    container_name: "citus_coordinator"
+    image: "citusdata/citus:14.1.0"
+    ports:
+      - "5432:5432"
+    restart: always
+    environment:
+      POSTGRES_USER: "citus_admin"
+      POSTGRES_PASSWORD: "YOUR_SUPER_SECURE_PRODUCTION_PASSWORD"
+      PGUSER: "citus_admin"
+      PGPASSWORD: "YOUR_SUPER_SECURE_PRODUCTION_PASSWORD"
+      POSTGRES_HOST_AUTH_METHOD: "scram-sha-256"
+    volumes:
+      - coordinator_data:/var/lib/postgresql/data
+
+volumes:
+  coordinator_data:
 
 ```
 
-How Citus Optimizes JOINs via Reference Tables
+On VMs 2, 3, and 4: The Worker InstancesEvery worker VM gets its own standalone compose file. Notice we expose port 5432 on the workers too, because the coordinator node needs a direct network pipe to talk to them:
 
-A Reference Table bypasses this completely. It is designed for relatively small, slowly-changing dimension data (like user roles, subscription tiers, country codes, or store categories). When you mark a table as a reference table, Citus physically replicates a full copy of that entire table to every single worker node.
+```
+
+services:
+  worker:
+    container_name: "citus_worker"
+    image: "citusdata/citus:14.1.0"
+    ports:
+      - "5432:5432"
+    restart: always
+    environment:
+      POSTGRES_USER: "citus_admin"
+      POSTGRES_PASSWORD: "YOUR_SUPER_SECURE_PRODUCTION_PASSWORD"
+      PGUSER: "citus_admin"
+      PGPASSWORD: "YOUR_SUPER_SECURE_PRODUCTION_PASSWORD"
+      POSTGRES_HOST_AUTH_METHOD: "scram-sha-256"
+    volumes:
+      - worker_data:/var/lib/postgresql/data
+
+volumes:
+  worker_data:
+
+```
+
+Configure Network Firewall Security (Crucial)Since you are running across independent cloud instances, your cloud platform's Security Groups / Firewalls (like AWS Security Groups or ufw on Ubuntu) must be strictly configured to prevent public database scanning.
+
+On the Coordinator VM (VM 1): Allow inbound TCP traffic on port 5432 from Anywhere (0.0.0.0/0) only if your external application servers need public access. If your application servers are in the same VPC, restrict inbound port 5432 access exclusively to your app servers' IP subnet range.
+
+On the Worker VMs (VMs 2, 3, 4): Allow inbound TCP traffic on port 5432 EXCLUSIVELY from the Coordinator's Private IP (10.0.0.10). Block all other inbound network requests to the workers. They should never be exposed to the internet.
+
+next log in to each vm and run the containers
+
+```
+docker compose up -d
+```
+
+Once all containers are healthy, access the interactive SQL interface on VM 1 (the coordinator node):
+
+```
+docker compose exec master psql -U citus_admin
+```
+
+Register your external worker instances using their physical Private VPC IP addresses:
+
+```
+SELECT citus_add_node('10.0.0.11', 5432); -- Register Worker VM 2
+SELECT citus_add_node('10.0.0.12', 5432); -- Register Worker VM 3
+SELECT citus_add_node('10.0.0.13', 5432); -- Register Worker VM 4
+```
+
+verify everyhting works
+
+```
+SELECT * FROM master_get_active_worker_nodes();
+```
+
+lastly, Configure Production Password Authentication
+
+Because we updated POSTGRES_HOST_AUTH_METHOD to scram-sha-256 for security, your instances will require passwords to authenticate cross-node.
+
+so we must add a postgres password passfile on the coordinator conntainer
+
+```
+docker compose exec master bash -c "echo '*:*:*:citus_admin:YOUR_SUPER_SECURE_PRODUCTION_PASSWORD' >> /var/lib/postgresql/.pgpass && chmod 600 /var/lib/postgresql/.pgpass"
+```
+
+surely you will know to replace YOUR_SUPER_SECURE_PRODUCTION_PASSWORD with your password
 
 heres a detailed documentation of citus multinode installation and setup for reference" https://docs.citusdata.com/en/v13.0/installation/multi_node_debian.html
 
 references
 https://cloud.google.com/discover/what-is-database-sharding
 https://aws.amazon.com/what-is/database-sharding/
+docker compose setup https://github.com/citusdata/docker/blob/master/docker-compose.yml
