@@ -1,36 +1,16 @@
-version: "3.8"
-
 services:
-  coordinator:
-    image: citusdata/citus:13.0
-    container_name: citus_coordinator
-    ports:
-      - "9700:5432"
-    environment:
-      POSTGRES_PASSWORD: mypass
-    networks:
-      - citus_net
-
-  worker1:
-    image: citusdata/citus:13.0
-    container_name: citus_worker1
-    ports:
-      - "9701:5432"
-    environment:
-      POSTGRES_PASSWORD: mypass
-    networks:
-      - citus_net
-
-  worker2:
-    image: citusdata/citus:13.0
-    container_name: citus_worker2
-    ports:
-      - "9702:5432"
-    environment:
-      POSTGRES_PASSWORD: mypass
-    networks:
-      - citus_net
-
-networks:
-  citus_net:
-    driver: bridge
+  master:
+    container_name: "${PROJECT_NAME:-citus}_master"
+    image: "citusdata/citus:14.1.0"
+    ports: ["${COORDINATOR_EXTERNAL_PORT:-5433}:5432"]
+    labels: ["com.citusdata.role=Master"]
+    environment: &AUTH
+      POSTGRES_USER: "${POSTGRES_USER:-postgres}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      PGUSER: "${POSTGRES_USER:-postgres}"
+      PGPASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_HOST_AUTH_METHOD: "${POSTGRES_HOST_AUTH_METHOD:-trust}"
+  worker:
+    image: "citusdata/citus:14.1.0"
+    labels: ["com.citusdata.role=Worker"]
+    environment: *AUTH
