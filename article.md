@@ -18,9 +18,9 @@ As an application grows, the number of users and the amount of data it stores in
 
 Instead of upgrading a single server with more CPU or RAM, which will eventually hit a hardware ceiling, sharding lets you add more servers to your cluster. This allows applications to handle nearly infinite growth in data volume and user traffic.
 
-## Shards vs Shard Keys
+## Understanding Shards and Shard Keys
 
-Before proceeding, let's understand some terminologies.
+Before partitioning data, let's first understand what shards and shard keys are.
 
 ### Shards
 
