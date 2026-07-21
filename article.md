@@ -12,13 +12,13 @@ What do you need to follow along?
 
 Database sharding is a strategy used to solve scalability issues in applications that have a massive amount of data. It involves splitting data into smaller chunks called shards. Each shard is stored on a separate database server instance, effectively spreading the data and the workload across multiple machines.
 
-## Why Shard Data and When Do We Do This?
+## Why Shard Data?
 
-As an application grows, the number of application users and the amount of data it stores increase over time. At a certain limit, when the data volume becomes too large and too many users attempt to use the application, the database becomes a bottleneck. The application slows down and affects the user experience. Database sharding is one of the methods we can use to solve this problem.
+As an application grows, the number of users and the amount of data it stores increase over time. At a certain limit, a single database server will become a bottleneck. The application slows down and affects the user experience.
 
-Sharding is a key method for horizontal scaling, which is also referred to as scaling out. Instead of upgrading a single server with more CPU or RAM, which will eventually hit a hardware ceiling, sharding lets you add more servers to your cluster. This allows applications to handle nearly infinite growth in data volume and user traffic.
+Instead of upgrading a single server with more CPU or RAM, which will eventually hit a hardware ceiling, sharding lets you add more servers to your cluster. This allows applications to handle nearly infinite growth in data volume and user traffic.
 
-## Terminology
+## Shards vs Shard Keys
 
 Before proceeding, let's understand some terminologies.
 
@@ -28,9 +28,9 @@ The partitioned data chunks are called logical shards. The machine that stores t
 
 ### Shard Key
 
-A shard key is used to determine how to partition the dataset. A column in the dataset determines which rows of data group together to form a shard. We can choose a shard key from an existing column or create a new one.
+A shard key is used to determine how to partition the dataset. A shard key is a specific column in your dataset that determines which rows of data group together to form a shard.
 
-## Common Sharding Methods
+## Sharding Methods
 
 There are a few ways to shard data depending on the application requirements.
 
@@ -39,50 +39,46 @@ There are a few ways to shard data depending on the application requirements.
 3. **Directory-based sharding**: Directory sharding uses a lookup table to match database information to the corresponding physical shard. A lookup table is like a table on a spreadsheet that links a database column to a shard key.
 4. **Geo sharding**: Geo sharding splits and stores database information according to geographical location.
 
-## How to Optimize Database Sharding for Even Data Distribution
+For this guide, we are focusing exclusively on **Hash Sharding**. This is the industry standard for multi-tenant applications like the e-commerce platform we will be building in this tutorial.
 
-When choosing a shard key, you want to make sure the data is distributed evenly.
+## Choosing Your Shard Key
 
-1. **Cardinality**: This refers to the number of unique values a key can have. You want a key with high cardinality like a User ID, not low cardinality like a Gender or State column, so the data can be split into many small chunks.
-2. **Frequency**: You must avoid keys where one specific value appears too often. For example, if you shard by a City column and 80 percent of your users live in New York, the New York shard will be overloaded.
-3. **Monotonic change**: This is the rate of change of the shard key. A monotonically increasing or decreasing shard key results in unbalanced shards. For example, consider a feedback database that is split into three different physical shards as follows:
-   - Shard A stores feedback from customers who have made 0 to 10 purchases.
-   - Shard B stores feedback from customers who have made 11 to 20 purchases.
-   - Shard C stores feedback from customers who have made 21 or more purchases.
-     As the business grows, customers will make 21 or more purchases. The application stores their feedback in Shard C. This results in an unbalanced shard because Shard C contains more feedback records than the other shards.
+If you pick the wrong shard key, your database will still crash under load. When choosing a shard key, you must ensure the data is distributed evenly across your nodes:
 
-## Challenges of Sharding
+1. **Cardinality**: This refers to the number of unique values a key can have. You want a key with high cardinality like a User ID, not low cardinality like a Gender or State column, so the data can be split into many small, even chunks.
+2. **Frequency**: You must avoid keys where one specific value appears too often. For example, if you shard by a City column and 80 percent of your users live in New York, the New York node will be overloaded while the others sit idle.
+3. **Monotonic change**: A monotonically increasing or decreasing shard key results in unbalanced shards. If you shard by something like a timestamp, all brand new data will constantly flood into a single node, creating a massive bottleneck.
 
-While sharding solves massive scale requirements, it introduces significant technical and operational tradeoffs.
+## Is Sharding Actually For You?
 
-1. **Data hotspots**: Even with a hash function, uneven traffic can create hotspots where one server becomes overloaded by a small group of highly active users while other shards remain underutilized.
-2. **Performance regression**: Queries that do not use the shard key require the system to scatter and gather across every server. Similarly, cross-shard joins are computationally expensive because the application must pull and merge data from multiple physical locations.
+While sharding solves massive scale requirements, it introduces significant technical and operational tradeoffs. You should not shard your database unless a single, heavily provisioned Postgres instance can no longer handle your traffic.
+
+If you do decide to shard your database, here are some of the biggest challenges you will face:
+
+1. **Data hotspots**: Even with a good hash function, uneven traffic can create hotspots where one server becomes overloaded by a small group of highly active users.
+2. **Performance regression**: Queries that do not use the shard key require the system to scatter and gather across every server. Cross-shard joins are computationally expensive because the application must pull and merge data from multiple physical locations over the network.
 3. **Operational complexity**: Managing a sharded environment increases the difficulty of routine tasks. Schema updates, backups, and point-in-time recovery must be coordinated across multiple independent instances.
-4. **Transactional consistency**: Many sharded architectures struggle to support ACID transactions across different shards. This often forces developers to manage complex partial failure scenarios or rely on eventual consistency models.
 
 ## How Can We Shard Our Postgres Database: Introducing Citus
 
 Citus is an open-source extension that transforms standard PostgreSQL into a distributed database. Instead of being limited to a single server, Citus allows your database to scale horizontally across multiple machines.
 
-Migrating a traditional, monolithic PostgreSQL database to a distributed, sharded database later in its life is incredibly difficult. You have to change your schema, rewrite queries, and alter how your application connects to the database.
+### How Citus Works
 
-You can start using Citus on a single node, using a distributed data model from the beginning so you build and model your application so it is easy to scale out horizontally. When your Postgres workload needs to scale, it is easy to add worker nodes to the Citus database cluster, and scale up the coordinator and worker nodes in your cluster.
+1. **The Coordinator Node**: When you ask your database a question, you talk to the coordinator. The coordinator directs your request to the right servers, gathers the answers, and combines them for your application.
+2. **Worker Nodes**: Citus breaks down large tables into smaller, manageable chunks (shards) and spreads them across these worker servers. They do the heavy lifting of storing the data and running the queries.
 
-## How Citus Works
+### Start Early, Scale Later
 
-1. **Sharding**: It breaks down large tables into smaller, manageable chunks called shards and spreads them across multiple servers.
-2. **The Coordinator Node**: When you ask your database a question, Citus directs your request to the right servers, gathers the answers, and combines them for your application.
+Migrating a traditional, monolithic PostgreSQL database to a distributed, sharded database later in its life is incredibly difficult. You have to change your schema, rewrite complex queries, and alter how your application connects to the database.
 
-By using Citus on a single node from day one:
+To avoid this nightmare, you can start using Citus on a single node from day one. You design your tables with distribution keys immediately, and your application code is written to query a distributed database from the start.
 
-- You design your tables with distribution keys immediately.
-- Your application code is written to query a distributed database.
-
-**The Transition**: When your data outgrows that single machine, you won't have to write a single line of application code. You simply spin up new worker machine, and Citus moves the existing shards over to the new hardware while the application keeps running.
+**The Transition**: When your data outgrows that single machine, you won't have to rewrite your application. You simply spin up new worker machines, and Citus moves the existing shards over to the new hardware in the background while the application keeps running.
 
 ## Running Citus Locally
 
-We will use Docker to run Citus locally. Why use Docker instead of adding the extension directly to your host machine's Postgres installation? 
+We will use Docker to run Citus locally. Why use Docker instead of adding the extension directly to your host machine's Postgres installation?
 
 Simulating a distributed database means running multiple Postgres instances simultaneously. Doing this natively forces you to manually manage conflicting ports and multiple data directories. Docker Compose solves this by orchestrating the entire cluster's networking with a single command, giving you a clean state that can be torn down and rebuilt in seconds.
 
@@ -488,6 +484,12 @@ To add Citus to an already existing Postgres database project, the process follo
 3. **Select a Shard Key**: Identify the column that will serve as the shard key for your distributed tables, such as a company or tenant ID.
 4. **Convert Tables**: Use `create_distributed_table()` to convert your existing tables into distributed tables. Use `create_reference_table()` for lookup tables that do not need to be sharded.
 5. **Migrate Data**: If you already have data in the tables, it might need to be exported and loaded back in, depending on the volume of data and the specific requirements of the migration.
+
+## Conclusion
+
+Database sharding is an incredibly powerful architectural pattern, but it comes with immense operational tradeoffs. By using tools like Citus, we can bridge the gap between standard relational SQL databases and massively distributed systems.
+
+Whether you are starting a new multi-tenant application or scaling out an existing infrastructure, adopting a distributed mindset and orchestrating your local environments with tools like Citus and Docker Compose will save you countless hours of architectural nightmares down the road.
 
 ## References
 
