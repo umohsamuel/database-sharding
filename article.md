@@ -8,7 +8,7 @@ What do you need to follow along?
 
 1. A working Laptop/PC?
 2. Working knowledge of SQL or PostgreSQL.
-3. Eaten something today
+3. To have at least eaten something today (preferably swallow related).
 
 Database sharding is a strategy used to solve scalability issues in applications that have a massive amount of data. It involves splitting data into smaller chunks called shards. Each shard is stored on a separate database server instance, effectively spreading the data and the workload across multiple machines.
 
@@ -46,8 +46,12 @@ For this guide, we are focusing exclusively on **Hash Sharding**. This is the in
 If you pick the wrong shard key, your database will still crash under load. When choosing a shard key, you must ensure the data is distributed evenly across your nodes:
 
 1. **Cardinality**: This refers to the number of unique values a key can have. You want a key with high cardinality like a User ID, not low cardinality like a Gender or State column, so the data can be split into many small, even chunks.
-2. **Frequency**: You must avoid keys where one specific value appears too often. For example, if you shard by a City column and 80 percent of your users live in New York, the New York node will be overloaded while the others sit idle.
-3. **Monotonic change**: A monotonically increasing or decreasing shard key results in unbalanced shards. If you shard by something like a timestamp, all brand new data will constantly flood into a single node, creating a massive bottleneck.
+2. **Frequency**: You must avoid keys where one specific value appears too often. For example, if you shard by a City column and 80% of your users live in Ikeja, the Ikeja node will be overloaded while the others sit idle.
+3. **Monotonic change**: This is the rate of change of the shard key. A monotonically increasing or decreasing shard key results in unbalanced shards. For example, consider a feedback database that is split into three different physical shards as follows:
+   - Shard A stores feedback from customers who have made 0 to 10 purchases.
+   - Shard B stores feedback from customers who have made 11 to 20 purchases.
+   - Shard C stores feedback from customers who have made 21 or more purchases.
+     As the business grows, customers will make 21 or more purchases. The application stores their feedback in Shard C. This results in an unbalanced shard because Shard C contains more feedback records than the other shards.
 
 ## Is Sharding Actually For You?
 
