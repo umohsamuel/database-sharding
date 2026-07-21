@@ -20,7 +20,7 @@ Instead of upgrading a single server with more CPU or RAM, which will eventually
 
 ## Understanding Shards and Shard Keys
 
-Before partitioning data, let's first understand what shards and shard keys are.
+Before we start sharding data, let's first understand what shards and shard keys are.
 
 ### Shards
 
