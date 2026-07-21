@@ -495,6 +495,8 @@ Database sharding is an incredibly powerful architectural pattern, but it comes 
 
 Whether you are starting a new multi-tenant application or scaling out an existing infrastructure, adopting a distributed mindset and orchestrating your local environments with tools like Citus and Docker Compose will save you countless hours of architectural nightmares down the road.
 
+**You can find the full Docker Compose source code for this tutorial on GitHub:** [umohsamuel/database-sharding](https://github.com/umohsamuel/database-sharding).
+
 ## References
 
 - [What is Database Sharding? (Google Cloud)](https://cloud.google.com/discover/what-is-database-sharding)
